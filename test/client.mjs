@@ -245,6 +245,48 @@ check('deselect-all state says no provider syncs', noneText.includes('不同步�
 check('deselect-all keeps the provider checkboxes off', noneText.includes('"checked":false'))
 check('saving a deselect-all writes syncAllProviders false', source.includes('syncAllProviders: false') && source.includes("patch('syncAllProviders', true)"))
 
+// ---- a push/pull answer must read as a verdict, not an English dump ---------
+// It used to print the host's whole summary in English. Now: did it work, and
+// if not why — with the raw answer folded away for when it is actually needed.
+const okOutput = {
+  ok: true,
+  title: '推送成功',
+  lines: ['已把 3 个文件（1.2 KB）上传到网盘', '供应商白名单：mine'],
+  detail: 'Pushed 3 file(s), 1258 bytes to\n  https://dav.example.com/me/dsh-mini-sync',
+}
+stateQueue = [loadedState, loadedDraft, null, okOutput, null, null, null, null, null]
+let okTree
+let okError
+try {
+  okTree = Component({})
+} catch (error) {
+  okError = error
+}
+stateQueue = []
+check('renders a success answer without throwing', !okError, okError ? okError.message : '')
+const okText = JSON.stringify(okTree ?? {})
+check('success box leads with the verdict', okText.includes('推送成功') && okText.includes('上传到网盘'))
+check('success box is styled as a success', okText.includes('mmsx-result-ok'))
+check('raw English is carried as collapsed detail', okText.includes('Pushed 3 file(s)'))
+check('the details labels are the Chinese ones', source.includes("'原始输出'") && source.includes("'原始信息'"))
+
+const failMessage = 'getaddrinfo ENOTFOUND dav.example.com'
+stateQueue = [loadedState, loadedDraft, null, null, failMessage, null, null, null, null]
+let failTree
+let failError
+try {
+  failTree = Component({})
+} catch (error) {
+  failError = error
+}
+stateQueue = []
+check('renders a failure answer without throwing', !failError, failError ? failError.message : '')
+const failText = JSON.stringify(failTree ?? {})
+check('failure box explains the reason in Chinese', failText.includes('域名解析不出来'))
+check('failure box keeps the raw message one click away', failText.includes('ENOTFOUND') && failText.includes('原始信息'))
+check('failure box is styled as a failure', failText.includes('mmsx-result-fail'))
+check('the page no longer dumps the host summary', !source.includes('setOutput({ text: result.summary })') && source.includes('describePush(') && source.includes('describePull('))
+
 // The stylesheet must ship as a component-local <style> element, not a global
 // install — that is what keeps unload clean and avoids the removed styles API.
 const collect = (node, out) => {

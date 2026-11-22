@@ -117,6 +117,17 @@ window.__ModuleLoader__.load({
 .mmsx-muted { color:var(--dsw-alias-label-tertiary,#8a929c); }
 .mmsx-toggle { display:flex; align-items:center; gap:8px; cursor:pointer; user-select:none; }
 .mmsx-empty { padding:12px; color:var(--dsw-alias-label-tertiary,#8a929c); text-align:center; }
+.mmsx-result { margin-top:12px; padding:12px 14px; border-radius:9px; border:1px solid var(--dsw-alias-border-l1,#e3e6ea);
+  background:var(--dsw-alias-bg-layer-2,#fbfcfd); }
+.mmsx-result-ok { border-color:color-mix(in srgb, var(--dsw-alias-state-success-primary,#1a7f37) 30%, transparent);
+  background:color-mix(in srgb, var(--dsw-alias-state-success-primary,#1a7f37) 8%, transparent); }
+.mmsx-result-fail { border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary,#c0392b) 35%, transparent);
+  background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#c0392b) 8%, transparent); }
+.mmsx-result-head { font-weight:600; font-size:13px; margin-bottom:5px; }
+.mmsx-result-line { font-size:12.5px; line-height:1.65; color:var(--dsw-alias-label-secondary,#5b6470); }
+.mmsx-details { margin-top:8px; }
+.mmsx-details summary { cursor:pointer; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#8a929c); }
+.mmsx-details .mmsx-out { margin-top:6px; }
 `
 
     // ---- small controls ------------------------------------------------
@@ -151,6 +162,18 @@ window.__ModuleLoader__.load({
           h('span', null, checked ? '已开启' : '已关闭')))
     }
 
+    /** The one place a push/pull answer is shown: a verdict, a few lines, raw on demand. */
+    function ResultBox({ kind, title, lines, detail, detailLabel }) {
+      return h('div', { className: `mmsx-result mmsx-result-${kind}` },
+        h('div', { className: 'mmsx-result-head' }, title),
+        ...(lines ?? []).map((line, index) => h('div', { key: index, className: 'mmsx-result-line' }, line)),
+        detail
+          ? h('details', { className: 'mmsx-details' },
+            h('summary', null, detailLabel ?? '原始输出'),
+            h('pre', { className: 'mmsx-out' }, detail))
+          : null)
+    }
+
     function TrashIcon() {
       return h('svg', {
         width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none',
@@ -175,6 +198,133 @@ window.__ModuleLoader__.load({
       const date = new Date(value)
       if (Number.isNaN(date.getTime())) return String(value)
       return date.toLocaleString('zh-CN', { hour12: false })
+    }
+
+    // ---- result text ---------------------------------------------------
+    // The host answers in English and lists every field it knows. The page only
+    // has to answer two questions: did it work, and if not, why. The full answer
+    // is one click away under 原始输出, so nothing is lost by keeping it short.
+    const ERROR_HINTS = [
+      [/WebDAV URL is not configured/i, '还没有填 WebDAV 地址，先在「连接」里填好'],
+      [/WebDAV password is missing/i, '还没有填网盘密码'],
+      [/Could not decrypt the remote payload/i, '口令不对，解不开远端那份文件'],
+      [/Remote payload is encrypted but no passphrase is configured/i, '远端文件是加密的，本机还没填口令'],
+      [/No remote payload|no payload at/i, '远端还没有同步文件，先在另一台机器上推送一次'],
+      [/not valid JSON/i, '远端文件内容坏了，不是有效的配置'],
+      [/is not a dsh-mini-sync payload/i, '远端那个文件不是这个插件写的'],
+      [/\b401\b|Unauthorized/i, '网盘拒绝登录：用户名或密码不对'],
+      [/\b403\b|Forbidden/i, '网盘拒绝访问：这个账号没有该目录的权限'],
+      [/\b404\b|Not Found/i, '网盘上找不到这个目录，检查地址里的路径'],
+      [/ENOTFOUND|getaddrinfo|EAI_AGAIN/i, '域名解析不出来：地址可能写错，或当前网络/代理不可用'],
+      [/ECONNREFUSED/i, '对方拒绝连接：地址或端口不对'],
+      [/ETIMEDOUT|timed out|timeout/i, '连接超时：网络或代理不通'],
+      [/certificate|self[- ]signed|CERT_/i, '证书校验失败，可能是自建服务器用了自签名证书'],
+      [/EACCES|EPERM|permission denied/i, '没有写入权限，文件被占用或被系统保护'],
+      [/ENOSPC/i, '磁盘空间不够'],
+    ]
+
+    /** One Chinese sentence for the failure; the raw message stays under 原始信息. */
+    const explainError = (message) => {
+      const text = String(message ?? '').trim()
+      if (!text) return '没有返回具体原因'
+      for (const [pattern, hint] of ERROR_HINTS) if (pattern.test(text)) return hint
+      return text.length > 160 ? `${text.slice(0, 160)}…` : text
+    }
+
+    // The host's notes are English diagnostics; only the ones with a plain
+    // meaning get a line of their own. The rest stay in 原始输出.
+    const NOTE_HINTS = [
+      [/^Provider whitelist kept: (.*)$/i, (m) => `供应商白名单：${m[1]}`],
+      [/^Not synced \(not in syncProviders\): (.*)$/i, (m) => `未同步（不在白名单里）：${m[1]}`],
+      [/^Nothing else in providers was excluded\.$/i, () => '其余供应商都已包含'],
+      [/^syncProviders is empty and syncAllProviders is off.*$/i, () => '已选「都不选」，这次不携带任何供应商配置'],
+      [/^Warning: syncProviders matched no provider.*$/i, () => '提醒：白名单没有匹配到任何供应商'],
+      [/^Base URLs rewritten: (.*)$/i, (m) => `供应商地址已改写：${m[1]}`],
+      [/^Warning: these base URLs point at a loopback address/i, () => '提醒：有供应商地址是本机回环地址，换机器后连不上'],
+      [/^A loopback address only works on the machine that wrote it.*$/i, () => '回环地址只在本机有效，可在「地址改写」里换成其他机器能访问的地址'],
+      [/^Skipped: (.*)$/i, (m) => `跳过：${m[1]}`],
+      [/^merged \d+ whitelisted provider/i, () => '已合并白名单供应商，其余本机供应商保持不变'],
+      [/no whitelisted provider present locally/i, () => '白名单供应商本机没有，本机供应商保持不变'],
+      [/^applied synced preference\(s\): (.*)$/i, (m) => `已应用同步来的偏好：${m[1]}`],
+      [/^kept (\d+) machine-local plugin link\(s\)/i, (m) => `保留 ${m[1]} 个仅本机的插件链接`],
+      [/^dropped bundle selection\(s\)/i, () => '清掉了本机无法解析的插件选择'],
+    ]
+
+    const translateNote = (note) => {
+      const text = String(note ?? '')
+      for (const [pattern, make] of NOTE_HINTS) {
+        const matched = text.match(pattern)
+        if (matched) return make(matched)
+      }
+      return null
+    }
+
+    const PULL_ACTIONS = {
+      created: '新增', 'would-create': '新增',
+      updated: '更新', 'would-update': '更新',
+      adopted: '首次采用', 'would-adopt': '首次采用',
+      identical: '无需改动',
+      forced: '已强制覆盖', 'would-force': '将强制覆盖',
+      conflict: '本机改过，已跳过',
+    }
+
+    const describePush = (result) => {
+      const plugins = result?.plugins ?? {}
+      const lines = []
+      if (typeof result?.pushed === 'number') {
+        const size = formatBytes(result.bytes)
+        lines.push(`已把 ${result.pushed} 个文件${size ? `（${size}）` : ''}上传到网盘`)
+      }
+      if (result?.encrypted === false) lines.push('这次是明文上传，远端文件里能直接看到 API Key')
+      const localOnly = plugins.localOnly?.length ?? 0
+      if (typeof plugins.total === 'number') {
+        lines.push(`插件清单 ${plugins.total} 个，其中 ${plugins.portable ?? 0} 个换机器也能装${localOnly ? `，${localOnly} 个仅本机可用` : ''}`)
+      }
+      if (result?.pruned) lines.push(`顺手清掉了 ${result.pruned} 个更早的远端版本`)
+      for (const note of result?.notes ?? []) {
+        const line = translateNote(note)
+        if (line) lines.push(line)
+      }
+      return { ok: true, title: '推送成功', lines, detail: result?.summary }
+    }
+
+    const describePull = (result, preview) => {
+      if (result?.missing) {
+        return {
+          ok: true,
+          title: '远端还没有配置',
+          lines: ['先在已经配好的机器上点「立即推送」，这台机器再拉取。'],
+        }
+      }
+      const changes = result?.changes ?? []
+      const counts = new Map()
+      for (const change of changes) {
+        const label = PULL_ACTIONS[change.action] ?? change.action
+        counts.set(label, (counts.get(label) ?? 0) + 1)
+      }
+      const lines = [`来自 ${result?.device || '另一台机器'} · ${formatTime(result?.createdAt) || '时间未知'} · 共 ${changes.length} 个文件`]
+      if (preview) lines.push('只做了对照，没有写任何文件')
+      else lines.push(`已写入 ${result?.written?.length ?? 0} 个文件，被替换的旧文件都留了 .bak 备份`)
+      const countsLine = [...counts].map(([label, n]) => `${label} ${n}`).join(' · ')
+      if (countsLine) lines.push(countsLine)
+      if (counts.has('本机改过，已跳过')) lines.push('这些文件本机改过，没有覆盖；确实要用远端版本，需要在工具里带 force 拉取')
+      const plugins = result?.plugins
+      if (plugins?.declared) {
+        const bits = [`已装 ${plugins.present?.length ?? 0}`, `缺失 ${plugins.missing?.length ?? 0}`]
+        if (plugins.localOnly?.length) bits.push(`仅本机可用 ${plugins.localOnly.length}`)
+        lines.push(`插件：${bits.join(' · ')}`)
+        for (const entry of plugins.missing ?? []) lines.push(`  缺失 ${entry.name}`)
+        if (plugins.install?.installed?.length) {
+          const restart = plugins.install.installed.filter((entry) => entry.application === 'restart-required').length
+          lines.push(`已安装 ${plugins.install.installed.length} 个插件${restart ? '，重启 DSH 后生效' : ''}`)
+        }
+        for (const entry of plugins.install?.failed ?? []) lines.push(`  安装失败 ${entry.name}：${entry.error}`)
+      }
+      for (const note of result?.merged ?? []) {
+        const line = translateNote(note)
+        if (line) lines.push(line)
+      }
+      return { ok: true, title: preview ? '预览完成' : '拉取成功', lines, detail: result?.summary }
     }
 
     const FILE_KIND_LABEL = { payload: '配置', history: '历史版本', file: '其他' }
@@ -256,12 +406,11 @@ window.__ModuleLoader__.load({
         setOutput(null)
         try {
           const result = await fn()
-          if (result?.summary) setOutput({ text: result.summary })
-          else setOutput({ text: JSON.stringify(result, null, 2) })
+          setOutput(result ?? { ok: true, title: '完成', lines: [] })
           await load()
           if (remote !== null) await loadRemote()
         } catch (e) {
-          setError(e.message)
+          setError(e?.message ? String(e.message) : String(e))
         } finally {
           setBusy(null)
         }
@@ -272,7 +421,7 @@ window.__ModuleLoader__.load({
         if (!payload.password) delete payload.password
         if (!payload.passphrase) delete payload.passphrase
         const result = await call('save', { settings: payload })
-        return { summary: `已保存。配置文件：${result.settingsPath}` }
+        return { ok: true, title: '设置已保存', lines: [`配置文件：${result.settingsPath}`] }
       })
 
       // Provider whitelist helpers. `syncAllProviders` is a setting of its own
@@ -329,7 +478,13 @@ window.__ModuleLoader__.load({
       if (error && !state) {
         return h('div', { className: 'mmsx-root' },
           h('style', { key: 'mmsx-styles' }, CSS),
-          h('pre', { className: 'mmsx-out mmsx-out-error' }, `无法读取状态：${error}`),
+          h(ResultBox, {
+            kind: 'fail',
+            title: '读取状态失败',
+            lines: [explainError(error)],
+            detail: error,
+            detailLabel: '原始信息',
+          }),
           h('div', { className: 'mmsx-actions', style: { marginTop: 12 } },
             h('button', { className: 'mmsx-btn', onClick: load }, '重试')))
       }
@@ -586,14 +741,14 @@ window.__ModuleLoader__.load({
             h('button', {
               className: 'mmsx-btn',
               disabled: busy !== null,
-              onClick: () => run('push', async () => call('push')),
+              onClick: () => run('push', async () => describePush(await call('push'))),
             }, busy === 'push' ? '推送中…' : '立即推送'),
             h('button', {
               className: 'mmsx-btn',
               disabled: busy !== null,
               onClick: () => run('preview', async () => {
                 const r = await call('pull', { apply: false })
-                return r
+                return describePull(r, true)
               }),
             }, busy === 'preview' ? '读取中…' : '预览远端'),
             h('button', {
@@ -604,15 +759,23 @@ window.__ModuleLoader__.load({
                   apply: true,
                   installPlugins: Boolean(draft.installPlugins),
                 })
-                return r
+                return describePull(r, false)
               }),
             }, busy === 'apply'
               ? '应用中…'
               : (draft.installPlugins ? '拉取、应用并装插件' : '拉取并应用'))),
           h('div', { className: 'mmsx-hint' },
             `上次推送：${state.lastPushAt ?? '从未'} · 上次拉取：${state.lastPullAt ?? '从未'}`),
-          error ? h('pre', { className: 'mmsx-out mmsx-out-error', style: { marginTop: 12 } }, error) : null,
-          output ? h('pre', { className: 'mmsx-out', style: { marginTop: 12 } }, output.text) : null)
+          error
+            ? h(ResultBox, {
+              kind: 'fail',
+              title: '失败',
+              lines: [explainError(error)],
+              detail: error !== explainError(error) ? error : undefined,
+              detailLabel: '原始信息',
+            })
+            : null,
+          output ? h(ResultBox, { kind: 'ok', title: output.title, lines: output.lines, detail: output.detail }) : null)
 
         // ---- remote files ----
         , h('div', { className: 'mmsx-card' },
@@ -626,7 +789,13 @@ window.__ModuleLoader__.load({
               onClick: loadRemote,
             }, remoteBusy === 'list' ? '读取中…' : (remote ? '刷新列表' : '查看远端文件'))),
           remoteError
-            ? h('pre', { className: 'mmsx-out mmsx-out-error', style: { marginTop: 12 } }, remoteError)
+            ? h(ResultBox, {
+              kind: 'fail',
+              title: '读取远端文件失败',
+              lines: [explainError(remoteError)],
+              detail: remoteError,
+              detailLabel: '原始信息',
+            })
             : null,
           !remote && !remoteError
             ? h('div', { className: 'mmsx-empty' }, '点击「查看远端文件」加载列表')

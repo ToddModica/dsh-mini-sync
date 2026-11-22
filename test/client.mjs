@@ -155,6 +155,7 @@ const loadedState = {
     { name: 'dsh-mini-sync', version: '0.2.0', spec: 'github:ToddModica/dsh-mini-sync', localOnly: false },
     { name: 'demo-private', version: '1.0.0', localOnly: true },
   ],
+  syncAllProviders: true,
   syncProviders: [],
   rewriteBaseURL: [],
   passwordSet: true,
@@ -176,6 +177,7 @@ const loadedDraft = {
   pullOnStart: false,
   encrypt: true,
   installPlugins: true,
+  syncAllProviders: true,
   syncProviders: [],
   rewriteBaseURL: [],
   password: '',
@@ -220,6 +222,28 @@ check('apply button reflects the plugin install setting', loadedText.includes('�
 check('apply sends the live plugin install choice', source.includes('installPlugins: Boolean(draft.installPlugins)'))
 check('loaded page flags loopback providers', loadedText.includes('本机地址'))
 check('loaded page has the remote file browser', loadedText.includes('远端文件') && loadedText.includes('查看远端文件'))
+check('loaded page offers the explicit provider modes', loadedText.includes('全部供应商') && loadedText.includes('都不选'))
+check('all mode says every provider synced', loadedText.includes('同步全部供应商'))
+
+// ---- deselecting every provider must be reachable ---------------------------
+// The regression this guards: an empty whitelist meant "everything", so the
+// boxes could never be cleared all the way — the page fell back to full sync.
+const noneState = { ...loadedState, syncAllProviders: false, syncProviders: [] }
+const noneDraft = { ...loadedDraft, syncAllProviders: false, syncProviders: [] }
+stateQueue = [noneState, noneDraft, null, null, null, null, null, null, null]
+let noneTree
+let noneError
+try {
+  noneTree = Component({})
+} catch (error) {
+  noneError = error
+}
+stateQueue = []
+check('renders the deselect-all provider state', !noneError, noneError ? noneError.message : '')
+const noneText = JSON.stringify(noneTree ?? {})
+check('deselect-all state says no provider syncs', noneText.includes('不同步任何供应商'))
+check('deselect-all keeps the provider checkboxes off', noneText.includes('"checked":false'))
+check('saving a deselect-all writes syncAllProviders false', source.includes('syncAllProviders: false') && source.includes("patch('syncAllProviders', true)"))
 
 // The stylesheet must ship as a component-local <style> element, not a global
 // install — that is what keeps unload clean and avoids the removed styles API.

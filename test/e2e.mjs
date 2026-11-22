@@ -344,6 +344,38 @@ async function main() {
     const localAfter = await fs.readFile(path.join(HOME, 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8')
     check('local file untouched by push filtering', localAfter.includes('foreign:'))
 
+    // --- deselect every provider ------------------------------------------
+    // An empty whitelist used to mean "everything", so clearing the last box in
+    // the settings page snapped straight back to full sync. syncAllProviders is
+    // what makes "none" expressible: the upload must carry no provider at all,
+    // and the pull must not let that empty patch wipe this machine's providers.
+    await run(tools, 'mini_sync_setup', { syncAllProviders: false, syncProviders: [] })
+    const nonePush = await run(tools, 'mini_sync_push')
+    const nonePatch = (await readRemoteFiles('correct horse battery staple'))['profile/cordis.patch.yml']
+    check('deselect-all push carries no provider', !nonePatch.includes('mine:') && !nonePatch.includes('foreign:'))
+    check('deselect-all push keeps non-provider rows', nonePatch.includes('searchProvider'))
+    check('deselect-all push says why no provider travelled', (nonePush.notes ?? []).some((n) => /syncAllProviders is off/.test(n)))
+
+    const nonePull = await run(tools, 'mini_sync_pull', { apply: true, force: true })
+    check('deselect-all pull reports the providers were kept', (nonePull.merged ?? []).some((line) => /left this machine.s providers untouched/.test(line)))
+    const localAfterNone = await fs.readFile(path.join(HOME, 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8')
+    check('local providers survive the empty remote patch', localAfterNone.includes('foreign:') && localAfterNone.includes('mine:'))
+
+    // Settings that predate the flag keep the old reading: empty list = all.
+    // The host caches settings until a save, so strip the two keys from the
+    // file and trigger a reload with a save that changes nothing else.
+    const legacyPath = path.join(HOME, 'dsh-mini-sync', 'settings.json')
+    const legacySettings = JSON.parse(await fs.readFile(legacyPath, 'utf8'))
+    delete legacySettings.syncAllProviders
+    delete legacySettings.syncProviders
+    await fs.writeFile(legacyPath, JSON.stringify(legacySettings))
+    await run(tools, 'mini_sync_setup', {})
+    const legacyPush = await run(tools, 'mini_sync_push')
+    const legacyPatch = (await readRemoteFiles('correct horse battery staple'))['profile/cordis.patch.yml']
+    check('legacy settings still sync every provider', legacyPatch.includes('mine:'))
+    check('legacy settings keep local providers in the upload', legacyPatch.includes('foreign:'))
+    void legacyPush
+
     // --- loopback warning -------------------------------------------------
     await fs.writeFile(path.join(HOME, 'profiles', 'desktop', 'cordis.patch.yml'), [
       '- id: llm-pi-ai',

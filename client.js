@@ -208,6 +208,7 @@ window.__ModuleLoader__.load({
             pullOnStart: value.pullOnStart,
             encrypt: value.encrypt,
             installPlugins: value.installPlugins,
+            syncAllProviders: value.syncAllProviders === true,
             syncProviders: value.syncProviders,
             rewriteBaseURL: value.rewriteBaseURL,
             password: '',
@@ -274,18 +275,26 @@ window.__ModuleLoader__.load({
         return { summary: `已保存。配置文件：${result.settingsPath}` }
       })
 
-      // provider whitelist helpers
+      // Provider whitelist helpers. `syncAllProviders` is a setting of its own
+      // because an empty list also has to be able to mean "none": when it only
+      // meant "everything", clearing the last checkbox brought the full list
+      // back, so the providers could never all be turned off.
       const selected = new Set(draft.syncProviders ?? [])
-      const isAll = selected.size === 0
-      const setProviders = (next) => patch('syncProviders', next)
+      const isAll = draft.syncAllProviders === true
+      const setProviders = (next) => setDraft((d) => ({
+        ...d,
+        syncProviders: next,
+        syncAllProviders: false,
+      }))
 
       const toggleProvider = (id) => {
-        const next = new Set(selected)
         if (isAll) {
-          // Leaving "everything" mode: start from nothing but this provider.
-          setProviders([id])
+          // Every provider is checked in "all" mode, so unchecking one leaves
+          // the explicit remainder — the only shape a whitelist can take.
+          setProviders((state.providers ?? []).map((provider) => provider.id).filter((pid) => pid !== id))
           return
         }
+        const next = new Set(selected)
         if (next.has(id)) {
           next.delete(id)
           // Dropping the provider should also drop its per-model entries.
@@ -488,16 +497,21 @@ window.__ModuleLoader__.load({
         , h('div', { className: 'mmsx-card' },
           h('h3', null, '模型供应商'),
           h('div', { className: 'mmsx-hint', style: { marginTop: 0, marginBottom: 10 } },
-            '其他软件也会往同一份配置里写供应商。勾选你真正想带到其他设备的那些；未勾选的不参与同步，本机配置也不会被改动。'),
-          isAll
-            ? h('div', { style: { marginBottom: 8 } },
-              h('span', { className: 'mmsx-pill mmsx-pill-warn' }, '当前：同步全部供应商'))
-            : h('div', { style: { marginBottom: 8 } },
-              h('span', { className: 'mmsx-pill mmsx-pill-ok' }, `当前：仅同步 ${selected.size} 项`),
-              h('button', {
-                className: 'mmsx-btn', style: { marginLeft: 8 },
-                onClick: () => setProviders([]),
-              }, '改为同步全部')),
+            '其他软件也会往同一份配置里写供应商。勾选你真正想带到其他设备的那些；未勾选的不参与同步，本机配置也不会被改动。一个都不勾选，就不携带任何供应商配置。'),
+          h('div', { className: 'mmsx-actions', style: { marginBottom: 8 } },
+            h('span', {
+              className: `mmsx-pill ${isAll ? 'mmsx-pill-warn' : 'mmsx-pill-ok'}`,
+            }, isAll
+              ? '当前：同步全部供应商'
+              : (selected.size ? `当前：仅同步 ${selected.size} 项` : '当前：不同步任何供应商')),
+            h('button', {
+              className: `mmsx-btn${isAll ? ' mmsx-btn-primary' : ''}`,
+              onClick: () => patch('syncAllProviders', true),
+            }, '全部供应商'),
+            h('button', {
+              className: `mmsx-btn${!isAll && selected.size === 0 ? ' mmsx-btn-primary' : ''}`,
+              onClick: () => setProviders([]),
+            }, '都不选')),
 
           state.providers.length === 0
             ? h('div', { className: 'mmsx-empty' }, '没有找到供应商配置')

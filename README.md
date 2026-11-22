@@ -31,6 +31,20 @@ DSH 的配置散在几个文本文件里，其中一部分是与机器绑定的�
 
 ---
 
+## 0.4.2 修复
+
+- **供应商可以真的一个都不选**：此前 `syncProviders` 留空表示"同步全部"，于是把
+  「模型供应商」里的勾选框全部取消后，配置又变回"全部同步"——看起来永远取消不掉
+  「全选」。现在新增独立开关 `syncAllProviders`：`true` 是全部同步，`false` 时
+  `syncProviders` 就是最终名单，名单为空即"不携带任何供应商配置"。
+- 设置页的「模型供应商」改成两个明确按钮：**全部供应商** / **都不选**。在"全部"状态下
+  取消某个勾选框，会把当前供应商列表显式化为"其余全部"，取消到最后一个就是"都不选"，
+  不再回弹到全选。
+- 拉取同样受这个开关约束：选"都不选"时，远端那份不带供应商的 patch 不会覆盖本机的
+  `cordis.patch.yml`，本机已有的供应商原样保留。
+- 兼容旧配置：文件里没有 `syncAllProviders` 时仍按旧规则读取——名单为空即"全部"，
+  升级不会让原本全量同步的机器突然变成不同步。
+
 ## 0.4.1 更新
 
 - **Codex 技能目录也能同步**：新增 `includeCodexSkills`（默认开）。开启后
@@ -45,7 +59,8 @@ DSH 的配置散在几个文本文件里，其中一部分是与机器绑定的�
 ## 0.4.0 更新
 
 - **同步偏好也跟着走**：`installPlugins`、`includeSkills`、`includeCredentials`、
-  `pullOnStart`、`encrypt`、`intervalMinutes`、`keepVersions`、`syncProviders`
+  `pullOnStart`、`encrypt`、`intervalMinutes`、`keepVersions`、`syncAllProviders`、
+  `syncProviders`
   现在随载荷同步。新机器不再需要手动打开「拉取时安装缺失插件」——拉取时会按远端偏好
   直接装。
 - **地址和账号仍然留在这台机器**：`url`、`username`、`remoteDir`、`pathMap`、
@@ -167,17 +182,26 @@ node test/prune-orphan-bundles.mjs [profile]
 其他工具和网关会往同一份 `cordis.patch.yml` 里写它们自己的 provider 和模型。
 不做限定的话，这些都会跟着到每一台机器上。
 
-`syncProviders` 是白名单。留空表示"全部同步"；一旦设置，只有点名的条目会进入上传载荷：
+`syncAllProviders` 决定要不要限定供应商，`syncProviders` 是限定时的白名单：
 
 ```yaml
-syncProviders:
+syncAllProviders: true            # 全部同步（旧配置缺省时的行为）
+```
+
+```yaml
+syncAllProviders: false
+syncProviders:                    # 只同步点名的条目
   - my-provider                   # 整个 provider，全部模型
   - my-provider/Qwen/qwen3-max    # 单个模型（模型 id 可能含斜杠）
 ```
 
+`syncAllProviders: false` 配一个空名单，就是**不同步任何供应商配置**——上传的 patch 里
+不留 `providers:`，本机文件也不动，设置页对应「都不选」。省略 `syncAllProviders` 时
+名单为空仍按旧规则理解为"全部"，所以这几种写法都要把这个键写出来。
+
 **过滤只作用于上传载荷，绝不改动本机的 `cordis.patch.yml`。**
 拉取时同样是窄合并：只取白名单里的 provider，本机已有的其他 provider 原样保留；
-本地有、远端没有的模型也不会被删除。
+本地有、远端没有的模型也不会被删除。名单为空（「都不选」）时不合并，本机 provider 全部保留。
 
 ### 插件也会跟着走
 

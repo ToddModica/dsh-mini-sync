@@ -54,6 +54,7 @@ const SYNCED_SETTING_KEYS = [
   'encrypt',
   'intervalMinutes',
   'keepVersions',
+  'syncAllProviders',
   'syncProviders',
 ]
 /** Plugin settings live under $DSH_HOME/<FORMAT>/settings.json. */
@@ -771,18 +772,36 @@ function providerMapOf(row) {
 }
 
 /**
+ * The provider whitelist in force, or `null` when every provider syncs.
+ *
+ * `syncAllProviders` is a setting of its own because the list alone could not say
+ * "none": an empty list used to mean "everything", so clearing every checkbox
+ * brought the full list back and the providers could never be turned off all the
+ * way. When the key is absent — settings written by an older version — the old
+ * reading is kept: an empty list still means "everything", so upgrading never
+ * starts filtering a machine that used to sync it all.
+ */
+function providerWhitelist(settings) {
+  const list = Array.isArray(settings?.syncProviders)
+    ? settings.syncProviders.filter((entry) => typeof entry === 'string' && entry)
+    : []
+  if (typeof settings?.syncAllProviders === 'boolean') {
+    return settings.syncAllProviders ? null : list
+  }
+  return list.length ? list : null
+}
+
+/**
  * Narrow the provider map of `cordis.patch.yml` to the providers/models the user
  * named in `syncProviders`. Other tooling writes its own provider and model
- * entries into this same file; those must not travel to another machine.
+ * entries into this same file; those must not travel to another machine. The
+ * list is authoritative here, so an empty list drops every provider.
  *
  * Entry forms:
  *   "opencodex"                     every model of that provider
  *   "opencodex/Qwen/qwen3.8-max"    one model (model ids contain slashes)
  */
 function filterProviders(doc, syncProviders) {
-  if (!Array.isArray(syncProviders) || syncProviders.length === 0) {
-    return { doc, applied: false, kept: [], dropped: [] }
-  }
   const wanted = new Map()
   for (const entry of syncProviders) {
     if (typeof entry !== 'string' || !entry.includes('/')) {
@@ -823,6 +842,8 @@ function filterProviders(doc, syncProviders) {
       providers[providerId].models = survivors
       kept.push(allow === null ? providerId : `${providerId} (${survivors.length} model(s))`)
     }
+    // An emptied map would still ship a `providers:` key that says nothing.
+    if (!Object.keys(providers).length) delete row.config.providers
   }
   return { doc, applied: true, kept, dropped }
 }
@@ -884,7 +905,8 @@ function splitHeader(text) {
 
 /** Apply the whitelist and URL rewrites to a cordis.patch.yml text. */
 function filterPatchText(text, settings) {
-  const hasFilter = Array.isArray(settings.syncProviders) && settings.syncProviders.length > 0
+  const whitelist = providerWhitelist(settings)
+  const hasFilter = whitelist !== null
   const hasRewrite = Array.isArray(settings.rewriteBaseURL) && settings.rewriteBaseURL.length > 0
   if (!hasFilter && !hasRewrite) return { text, report: null }
 
@@ -899,17 +921,19 @@ function filterPatchText(text, settings) {
 
   const report = {}
   if (hasFilter) {
-    const result = filterProviders(doc, settings.syncProviders)
-    if (result.applied) {
-      report.kept = result.kept
-      report.dropped = result.dropped
-    }
+    const result = filterProviders(doc, whitelist)
+    report.filtered = true
+    report.kept = result.kept
+    report.dropped = result.dropped
   }
   const urls = rewriteProviderUrls(doc, settings.rewriteBaseURL)
   if (urls.changed.length) report.urlsChanged = urls.changed
   if (urls.loopback.length) report.loopback = urls.loopback
 
-  if (!report.kept && !report.urlsChanged && !report.loopback) {
+  // Re-serialise only when the whitelist removed something; a filter that keeps
+  // everything must leave the uploaded text byte-identical.
+  const filtered = Boolean(report.filtered && report.dropped.length)
+  if (!filtered && !report.urlsChanged && !report.loopback) {
     return { text, report: Object.keys(report).length ? report : null }
   }
   return {
@@ -926,8 +950,12 @@ function filterPatchText(text, settings) {
  * every other local provider stays exactly as it is.
  */
 function mergePatchText(localText, remoteText, settings) {
-  if (!Array.isArray(settings.syncProviders) || settings.syncProviders.length === 0) {
-    return { text: remoteText, replaced: true }
+  const whitelist = providerWhitelist(settings)
+  if (whitelist === null) return { text: remoteText, replaced: true }
+  if (whitelist.length === 0) {
+    // "Sync no providers": the remote patch carries no provider rows, so
+    // replacing this machine's file with it would wipe the local providers.
+    return { text: localText, replaced: false, touched: 0 }
   }
   const localHeader = splitHeader(localText)
   const remoteHeader = splitHeader(remoteText)
@@ -1395,6 +1423,9 @@ function resolveSettings(config, stored) {
   merged.remoteDir = String(merged.remoteDir ?? '').trim().replace(/^\/+|\/+$/g, '') || DEFAULTS.remoteDir
   merged.intervalMinutes = Number(merged.intervalMinutes) || 0
   merged.keepVersions = Math.max(0, Math.trunc(Number(merged.keepVersions) || 0))
+  merged.syncProviders = Array.isArray(merged.syncProviders)
+    ? merged.syncProviders.filter((entry) => typeof entry === 'string' && entry)
+    : []
   return merged
 }
 
@@ -1451,7 +1482,9 @@ async function buildPayload(ctx, settings) {
             : 'Nothing else in providers was excluded.',
         )
         if (!report.kept.length) {
-          notes.push('Warning: syncProviders matched no provider — the synced patch carries no provider config.')
+          notes.push(settings.syncAllProviders === false
+            ? 'syncProviders is empty and syncAllProviders is off — the synced patch intentionally carries no provider config.'
+            : 'Warning: syncProviders matched no provider — the synced patch carries no provider config.')
         }
       }
       if (report.urlsChanged) notes.push(`Base URLs rewritten: ${report.urlsChanged.join('; ')}`)
@@ -2005,6 +2038,7 @@ export function apply(ctx, config) {
       installPlugins: Boolean(settings.installPlugins),
       canInstallPlugins: typeof pluginManagerOf(ctx)?.installBundle === 'function',
       plugins,
+      syncAllProviders: providerWhitelist(settings) === null,
       syncProviders: settings.syncProviders ?? [],
       rewriteBaseURL: settings.rewriteBaseURL ?? [],
       passwordSet,
@@ -2024,7 +2058,7 @@ export function apply(ctx, config) {
     for (const key of [
       'url', 'username', 'remoteDir', 'intervalMinutes', 'keepVersions',
       'includeCredentials', 'includeSkills', 'includeCodexSkills', 'pullOnStart', 'encrypt',
-      'installPlugins', 'pathMap', 'syncProviders', 'rewriteBaseURL',
+      'installPlugins', 'pathMap', 'syncAllProviders', 'syncProviders', 'rewriteBaseURL',
     ]) {
       if (input?.[key] !== undefined) next[key] = input[key]
     }
@@ -2198,10 +2232,15 @@ export function apply(ctx, config) {
             pullOnStart: { type: 'boolean', description: 'Pull and apply the remote config when this plugin loads.' },
             encrypt: { type: 'boolean', description: 'Encrypt the remote payload with the passphrase. Off = plaintext; on without a passphrase also falls back to plaintext.' },
             installPlugins: { type: 'boolean', description: 'When pulling with apply, install third-party plugins from the remote inventory that this machine lacks. Requires the host plugin manager and network access.' },
+            syncAllProviders: {
+              type: 'boolean',
+              description:
+                'Sync every provider (true), or only those named in syncProviders (false — where an empty list then syncs no provider config at all). Omit to keep the reading of settings written by older versions, where an empty syncProviders list means every provider.',
+            },
             syncProviders: {
               type: 'array',
               description:
-                'Whitelist of providers/models to sync. Other software writes its own providers into cordis.patch.yml; only these travel. Forms: "opencodex" (whole provider) or "opencodex/Qwen/qwen3.8-max" (one model). Empty = sync every provider.',
+                'Whitelist of providers/models to sync, used when syncAllProviders is false. Other software writes its own providers into cordis.patch.yml; only these travel. Forms: "opencodex" (whole provider) or "opencodex/Qwen/qwen3.8-max" (one model).',
               items: { type: 'string' },
             },
             rewriteBaseURL: {
@@ -2252,6 +2291,10 @@ export function apply(ctx, config) {
               `Retention : ${settings.keepVersions > 0 ? `keep last ${settings.keepVersions}` : 'single file'}`,
               `Encryption: ${settings.encrypt && passphraseSet ? 'on' : 'off (plaintext)'}`,
               `Plugins   : ${settings.installPlugins ? 'install missing on pull' : 'report missing on pull'}`,
+              `Providers : ${(() => {
+                const list = providerWhitelist(settings)
+                return list === null ? 'all' : (list.length ? `${list.length} selected` : 'none')
+              })()}`,
               saved.length ? `Secrets   : ${saved.join(', ')} stored` : 'Secrets   : unchanged',
               `Settings file: ${localSettingsPath()}`,
             ].join('\n'),

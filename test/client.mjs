@@ -162,7 +162,7 @@ const loadedState = {
   passphraseSet: true,
   lastPushAt: null,
   lastPullAt: null,
-  files: ['profile/package.json'],
+  files: ['profile/package.json', 'settings.yaml', 'skills/demo/SKILL.md', 'codex-skills/README.md'],
   skipped: [],
   providers: [{ id: 'test', baseURL: 'http://127.0.0.1:10100/v1', loopback: true, models: ['m1'] }],
 }
@@ -286,6 +286,29 @@ check('failure box explains the reason in Chinese', failText.includes('域名解
 check('failure box keeps the raw message one click away', failText.includes('ENOTFOUND') && failText.includes('原始信息'))
 check('failure box is styled as a failure', failText.includes('mmsx-result-fail'))
 check('the page no longer dumps the host summary', !source.includes('setOutput({ text: result.summary })') && source.includes('describePush(') && source.includes('describePull('))
+
+// ---- the file list folds instead of running for hundreds of lines ----------
+// codex-skills alone can be hundreds of paths; as pills that made the page
+// unusable. Collapsed by default: one button with the count plus per-group
+// totals. Expanded: groups, each in its own scroll box.
+check('file list starts collapsed', loadedText.includes('展开全部 4 个文件'))
+check('collapsed list still shows the group counts', loadedText.includes('配置 1 · 技能 1 · Codex 技能 1 · 根目录文件 1'))
+check('collapsed list renders no file paths', !loadedText.includes('codex-skills/README.md'))
+
+const openDraft = { ...loadedDraft }
+stateQueue = [loadedState, openDraft, null, null, null, null, null, null, null, true]
+let openTree
+let openError
+try {
+  openTree = Component({})
+} catch (error) {
+  openError = error
+}
+stateQueue = []
+check('renders the expanded file list without throwing', !openError, openError ? openError.message : '')
+const openText = JSON.stringify(openTree ?? {})
+check('expanded list offers the collapse control', openText.includes('收起清单'))
+check('expanded list carries the grouped paths', openText.includes('codex-skills/README.md') && openText.includes('Codex 技能') && openText.includes('根目录文件'))
 
 // The stylesheet must ship as a component-local <style> element, not a global
 // install — that is what keeps unload clean and avoids the removed styles API.

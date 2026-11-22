@@ -94,6 +94,9 @@ window.__ModuleLoader__.load({
 .mmsx-check { width:15px; height:15px; accent-color:var(--dsw-alias-state-business-primary,#3b82f6); cursor:pointer; flex:0 0 auto; }
 .mmsx-code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px;
   color:var(--dsw-alias-label-tertiary,#8a929c); }
+.mmsx-groups { display:flex; flex-direction:column; gap:10px; margin-top:10px; max-height:320px; overflow:auto; padding:2px; }
+.mmsx-group-head { font-size:11.5px; color:var(--dsw-alias-label-tertiary,#8a929c); margin-bottom:4px; }
+.mmsx-filelist { display:flex; flex-wrap:wrap; gap:6px; }
 .mmsx-file-row { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:8px;
   background:var(--dsw-alias-bg-layer-3,#f7f9fb); border:1px solid var(--dsw-alias-border-l1,#e3e6ea); }
 .mmsx-file-row + .mmsx-file-row { margin-top:8px; }
@@ -172,6 +175,15 @@ window.__ModuleLoader__.load({
             h('summary', null, detailLabel ?? '原始输出'),
             h('pre', { className: 'mmsx-out' }, detail))
           : null)
+    }
+
+    /** The file list, grouped by where a file comes from; scrolls inside its card. */
+    function FileGroups({ groups }) {
+      return h('div', { className: 'mmsx-groups' },
+        ...groups.map(([label, items]) => h('div', { key: label },
+          h('div', { className: 'mmsx-group-head' }, label + ' · ' + items.length + ' 个'),
+          h('div', { className: 'mmsx-filelist' },
+            ...items.map((file) => h('span', { key: file, className: 'mmsx-pill' }, file))))))
     }
 
     function TrashIcon() {
@@ -259,6 +271,27 @@ window.__ModuleLoader__.load({
       return null
     }
 
+    // Hundreds of skill files would turn into hundreds of pills. Bucket them so
+    // the page shows counts first and the paths only when asked for.
+    const SYNC_FILE_GROUPS = [
+      [/^profile\//, '配置'],
+      [/^skills\//, '技能'],
+      [/^codex-skills\//, 'Codex 技能'],
+      [/^dsh-mini-sync\//, '同步设置'],
+    ]
+
+    const groupSyncFiles = (files) => {
+      const buckets = new Map()
+      for (const file of files ?? []) {
+        const hit = SYNC_FILE_GROUPS.find(([pattern]) => pattern.test(file))
+        const label = hit ? hit[1] : '根目录文件'
+        if (!buckets.has(label)) buckets.set(label, [])
+        buckets.get(label).push(file)
+      }
+      const order = [...SYNC_FILE_GROUPS.map(([, label]) => label), '根目录文件']
+      return order.filter((label) => buckets.has(label)).map((label) => [label, buckets.get(label)])
+    }
+
     const PULL_ACTIONS = {
       created: '新增', 'would-create': '新增',
       updated: '更新', 'would-update': '更新',
@@ -340,6 +373,7 @@ window.__ModuleLoader__.load({
       const [remoteBusy, setRemoteBusy] = useState(null)
       const [remoteError, setRemoteError] = useState(null)
       const [confirmDelete, setConfirmDelete] = useState(null)
+      const [filesOpen, setFilesOpen] = useState(false)
 
       const load = useCallback(async () => {
         setError(null)
@@ -494,6 +528,8 @@ window.__ModuleLoader__.load({
       }
 
       const secretHint = (set) => (set ? '已保存在凭据库（留空则不修改）' : '尚未设置')
+      const fileGroups = groupSyncFiles(state.files)
+      const fileGroupSummary = fileGroups.map(([label, items]) => `${label} ${items.length}`).join(' · ')
 
       // Mirrors the Host's resolution so the address previews before saving.
       const targetPreview = (() => {
@@ -617,11 +653,19 @@ window.__ModuleLoader__.load({
             h('div', { className: 'mmsx-label' }, '本次会同步'),
             h('div', { className: 'mmsx-grow' },
               state.files.length
-                ? h('div', { className: 'mmsx-actions' },
-                  ...state.files.map((f) => h('span', { key: f, className: 'mmsx-pill' }, f)))
+                ? h('div', null,
+                  h('div', { className: 'mmsx-actions' },
+                    h('button', {
+                      className: 'mmsx-btn',
+                      onClick: () => setFilesOpen((open) => !open),
+                    }, filesOpen ? '收起清单' : '展开全部 ' + state.files.length + ' 个文件'),
+                    h('span', { className: 'mmsx-muted' }, fileGroupSummary)),
+                  filesOpen
+                    ? h(FileGroups, { groups: fileGroups })
+                    : h('div', { className: 'mmsx-hint' }, '默认收起，免得几百行技能文件把页面撑长；核对时再展开。'))
                 : h('span', { className: 'mmsx-muted' }, '无'),
               state.skipped.length
-                ? h('div', { className: 'mmsx-hint' }, `跳过：${state.skipped.join('、')}`)
+                ? h('div', { className: 'mmsx-hint' }, '跳过：' + state.skipped.join('、'))
                 : null)))
 
         // ---- plugins ----

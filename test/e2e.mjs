@@ -38,6 +38,13 @@ async function seedHome() {
   await fresh(CODEX)
   await fs.mkdir(path.join(CODEX, 'skills', 'codex-demo'), { recursive: true })
   await fs.writeFile(path.join(CODEX, 'skills', 'codex-demo', 'SKILL.md'), '---\nname: codex-demo\ndescription: Shared from Codex.\n---\n\ncodex body\n')
+  // Codex installs a skill as a link into a library directory, so a walk that
+  // accepts only real files syncs none of them. Same content, reached by link.
+  const library = path.join(SANDBOX, 'library')
+  await fresh(library)
+  await fs.mkdir(path.join(library, 'linked-skill'), { recursive: true })
+  await fs.writeFile(path.join(library, 'linked-skill', 'SKILL.md'), '# linked skill body\n')
+  await linkDir(path.join(library, 'linked-skill'), path.join(CODEX, 'skills', 'codex-linked'))
   // Must never be uploaded:
   await fs.mkdir(path.join(HOME, 'sessions'), { recursive: true })
   await fs.writeFile(path.join(HOME, 'sessions', 'secret.jsonl'), '{"secret":"conversation-content"}\n')
@@ -173,6 +180,11 @@ async function main() {
     const pushed = await run(tools, 'mini_sync_push')
     check('push reports files', pushed.pushed >= 5, `${pushed.pushed} files, ${pushed.bytes} bytes`)
     check('push is encrypted', pushed.encrypted === true)
+    check(
+      'a skill installed as a link still travels',
+      pushed.names.includes('codex-skills/codex-linked/SKILL.md'),
+      pushed.names.filter((n) => n.startsWith('codex-skills/')).join(','),
+    )
 
     // --- remote layout ---------------------------------------------------
     const remoteFiles = await fs.readdir(path.join(DAV_ROOT, 'dsh-mini-sync'))

@@ -63,7 +63,10 @@ const PORTABLE_SETTINGS_REL = `${FORMAT}/settings.json`
 const CODEX_SKILLS_PREFIX = 'codex-skills'
 
 const MAX_FILE_BYTES = 512 * 1024
-const MAX_TOTAL_BYTES = 4 * 1024 * 1024
+// Skills are the bulk of a payload and a skill suite can run to several
+// megabytes, so the ceiling has to sit above one, not below it. Hitting it is
+// reported rather than silently dropping whatever came later.
+const MAX_TOTAL_BYTES = 16 * 1024 * 1024
 const BINARY_EXT = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.zip', '.gz', '.tgz',
   '.woff', '.woff2', '.ttf', '.otf', '.mp4', '.mp3', '.wav', '.wasm', '.node',
@@ -199,7 +202,7 @@ async function tightenCredentialMode(file) {
   }
 }
 
-async function walkFiles(root, prefix, out, budget) {
+async function walkFiles(root, prefix, out, budget, seen = new Set()) {
   let entries
   try {
     entries = await fs.readdir(root, { withFileTypes: true })
@@ -207,19 +210,34 @@ async function walkFiles(root, prefix, out, budget) {
     return
   }
   for (const entry of entries) {
-    if (budget.bytes > MAX_TOTAL_BYTES) return
+    if (budget.bytes > MAX_TOTAL_BYTES) {
+      budget.truncated = true
+      return
+    }
     if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
     const full = path.join(root, entry.name)
     const rel = `${prefix}/${entry.name}`
-    if (entry.isDirectory()) {
-      await walkFiles(full, rel, out, budget)
+    // Codex and DSH both install a skill as a link into a library directory, so
+    // a walk that accepts only real files syncs nothing at all. Follow the link
+    // — the payload still carries plain text — but never enter the same
+    // directory twice, or a link pointing at an ancestor would never end.
+    let stats
+    try {
+      stats = await fs.stat(full)
+    } catch {
       continue
     }
-    if (!entry.isFile()) continue
+    if (stats.isDirectory()) {
+      const real = await fs.realpath(full).catch(() => undefined)
+      if (real === undefined || seen.has(real)) continue
+      seen.add(real)
+      await walkFiles(full, rel, out, budget, seen)
+      continue
+    }
+    if (!stats.isFile()) continue
     if (BINARY_EXT.has(path.extname(entry.name).toLowerCase())) continue
     try {
-      const stat = await fs.stat(full)
-      if (stat.size > MAX_FILE_BYTES) continue
+      if (stats.size > MAX_FILE_BYTES) continue
       const text = await fs.readFile(full, 'utf8')
       out[rel] = text
       budget.bytes += Buffer.byteLength(text, 'utf8')
@@ -1056,6 +1074,12 @@ async function collectLocalFiles(settings) {
       files[CREDENTIAL_FILE] = text
       budget.bytes += Buffer.byteLength(text, 'utf8')
     }
+  }
+
+  // A payload that stops early must say so: a skill that quietly fails to travel
+  // is indistinguishable from one the user never had.
+  if (budget.truncated) {
+    skipped.push(`payload budget (${MAX_TOTAL_BYTES} bytes) reached — later files were left out`)
   }
 
   return { files, skipped }

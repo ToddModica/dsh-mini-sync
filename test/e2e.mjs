@@ -196,6 +196,18 @@ async function main() {
     const stillLight = await fs.readFile(path.join(HOME, 'settings.yaml'), 'utf8')
     check('dry run left settings.yaml untouched', stillLight.includes('light'))
 
+    // The host stores a tool answer as JSON, so a property holding `undefined`
+    // cannot survive the round trip — the whole answer is rejected as lossless-
+    // JSON-invalid. And a dry run of a 500-file profile must not hand back 500
+    // file bodies either: the paths are the answer, the text is not.
+    const roundTrip = JSON.parse(JSON.stringify(dry))
+    check('the pull answer survives a JSON round trip', JSON.stringify(roundTrip) === JSON.stringify(dry))
+    check(
+      'the pull answer carries paths, not file bodies',
+      dry.changes.length > 0 && dry.changes.every((change) => !('text' in change)),
+      `${dry.changes.length} change(s)`,
+    )
+
     const applied = await run(tools, 'mini_sync_pull', { apply: true })
     check('apply writes files', applied.written.length > 0, applied.written.join(','))
     const restored = await fs.readFile(path.join(HOME, 'settings.yaml'), 'utf8')

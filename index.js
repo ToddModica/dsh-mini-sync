@@ -1967,6 +1967,69 @@ function summarizePull(result) {
   return head.join('\n')
 }
 
+// A tool answer is JSON, and JSON cannot represent `undefined`: the property
+// disappears in the round trip, so the host rejects the whole answer as "not
+// lossless JSON". Normalise once here rather than trusting every branch.
+function jsonSafe(value) {
+  if (Array.isArray(value)) return value.map(jsonSafe)
+  if (value instanceof Date) return value.toISOString()
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const [key, item] of Object.entries(value)) {
+      if (item !== undefined) out[key] = jsonSafe(item)
+    }
+    return out
+  }
+  if (typeof value === 'number' && !Number.isFinite(value)) return null
+  return value
+}
+
+// A pull's `changes` hold the full body of every file that differs. Returning
+// them verbatim hands the host an entire configuration as the tool answer, so
+// keep the verdict and the paths: the text was either written or summarised.
+function pullAnswer(result) {
+  if (result.missing) return { summary: summarizePull(result), missing: true, target: result.target }
+  const answer = {
+    summary: summarizePull(result),
+    applied: result.applied,
+    createdAt: result.createdAt,
+    device: result.device,
+    platform: result.platform,
+    plugins: result.plugins,
+    changes: (result.changes ?? []).map((change) =>
+      change.targetPath
+        ? { rel: change.rel, action: change.action, targetPath: change.targetPath }
+        : { rel: change.rel, action: change.action },
+    ),
+  }
+  if (result.applied) {
+    answer.written = result.written
+    answer.merged = result.merged
+    answer.settingsChanged = result.settingsChanged
+  }
+  return answer
+}
+
+// With the Codex skills directory on, the file list runs to several hundred
+// paths and nobody reads it: one line per top-level folder answers "what
+// travels" better, and `all: true` is there for whoever wants every path.
+function syncFileLines(names, all) {
+  if (all || names.length <= 30) {
+    return [`Would sync ${names.length} file(s):`, ...names.map((name) => `  - ${name}`)]
+  }
+  const groups = new Map()
+  for (const name of names) {
+    const slash = name.indexOf('/')
+    const key = slash === -1 ? '(root)' : `${name.slice(0, slash)}/`
+    groups.set(key, (groups.get(key) ?? 0) + 1)
+  }
+  return [
+    `Would sync ${names.length} file(s), by folder:`,
+    ...[...groups].sort((a, b) => b[1] - a[1]).map(([key, count]) => `  ${String(count).padStart(4)}  ${key}`),
+    '  Pass all: true to list every path.',
+  ]
+}
+
 // -------------------------------------------------------------------- plugin
 
 export function apply(ctx, config) {
@@ -2178,9 +2241,15 @@ export function apply(ctx, config) {
         name: 'mini_sync_status',
         description:
           'Show dsh-mini-sync state: WebDAV target, sync interval, retention policy, which files would travel, and when the last push/pull happened.',
-        parameters: { type: 'object', properties: {}, additionalProperties: false },
+        parameters: {
+          type: 'object',
+          properties: {
+            all: { type: 'boolean', description: 'List every path instead of one line per top-level folder (with the Codex skills directory on, that is several hundred lines).' },
+          },
+          additionalProperties: false,
+        },
         output: { schema: outSchema, render: (_a, v) => text(v.summary) },
-        execute: async () => {
+        execute: async (args) => {
           const s = await inspectState()
           const lines = [
             `Target      : ${s.url || '(not configured)'}`,
@@ -2196,8 +2265,7 @@ export function apply(ctx, config) {
             `Last push   : ${s.lastPushAt ?? 'never'}`,
             `Last pull   : ${s.lastPullAt ?? 'never'}`,
             '',
-            `Would sync ${s.files.length} file(s):`,
-            ...s.files.map((n) => `  - ${n}`),
+            ...syncFileLines(s.files, Boolean(args?.all)),
           ]
           if (s.plugins.length) {
             lines.push('', 'Plugins:')
@@ -2313,7 +2381,7 @@ export function apply(ctx, config) {
         execute: async () => {
           const settings = await settingsNow()
           const result = await doPush(ctx, settings)
-          return { summary: summarizePush(result), ...result }
+          return jsonSafe({ summary: summarizePush(result), ...result })
         },
       }),
     )
@@ -2341,7 +2409,7 @@ export function apply(ctx, config) {
             installPlugins: args?.installPlugins === undefined ? undefined : Boolean(args.installPlugins),
           })
           if (result.settingsChanged) reload()
-          return { summary: summarizePull(result), ...result }
+          return jsonSafe(pullAnswer(result))
         },
       }),
     )
